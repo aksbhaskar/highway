@@ -14303,10 +14303,14 @@ X86ScalarNearestInt(TF flt_val) {
 }  // namespace detail
 #endif  // HWY_COMPILER_GCC_ACTUAL >= 700 && !HWY_IS_DEBUG_BUILD
 
-// If these are in namespace detail, the x86_256/512 templates are not found.
+#ifdef HWY_NATIVE_NEAREST_INT_IN_RANGE
+#undef HWY_NATIVE_NEAREST_INT_IN_RANGE
+#else
+#define HWY_NATIVE_NEAREST_INT_IN_RANGE
+#endif
+
 template <class DI, HWY_IF_V_SIZE_LE_D(DI, 16), HWY_IF_I32_D(DI)>
-static HWY_INLINE VFromD<DI> NearestIntInRange(DI,
-                                               VFromD<RebindToFloat<DI>> v) {
+HWY_API VFromD<DI> NearestIntInRange(DI, VFromD<RebindToFloat<DI>> v) {
 #if HWY_COMPILER_GCC_ACTUAL
   // Workaround for undefined behavior in _mm_cvtps_epi32 with GCC if any values
   // of v[i] are not within the range of an int32_t
@@ -14336,8 +14340,7 @@ static HWY_INLINE VFromD<DI> NearestIntInRange(DI,
 
 #if HWY_HAVE_FLOAT16
 template <class DI, HWY_IF_V_SIZE_LE_D(DI, 16), HWY_IF_I16_D(DI)>
-static HWY_INLINE VFromD<DI> NearestIntInRange(DI /*di*/,
-                                               VFromD<RebindToFloat<DI>> v) {
+HWY_API VFromD<DI> NearestIntInRange(DI /*di*/, VFromD<RebindToFloat<DI>> v) {
 #if HWY_COMPILER_GCC_ACTUAL
   // Workaround for undefined behavior in _mm_cvtph_epi16 if any values of v[i]
   // are not within the range of an int16_t
@@ -14375,8 +14378,7 @@ static HWY_INLINE VFromD<DI> NearestIntInRange(DI /*di*/,
 #if HWY_TARGET <= HWY_AVX3
 
 template <class DI, HWY_IF_V_SIZE_LE_D(DI, 16), HWY_IF_I64_D(DI)>
-static HWY_INLINE VFromD<DI> NearestIntInRange(DI /*di*/,
-                                               VFromD<RebindToFloat<DI>> v) {
+HWY_API VFromD<DI> NearestIntInRange(DI /*di*/, VFromD<RebindToFloat<DI>> v) {
 #if HWY_COMPILER_GCC_ACTUAL
   // Workaround for undefined behavior in _mm_cvtpd_epi64 with GCC if any
   // values of v[i] are not within the range of an int64_t
@@ -14456,14 +14458,18 @@ static HWY_INLINE VFromD<DI64> SSE2NearestI64InRange(
   const VI64 shift_int = adj_v_biased_exp + Set(di64, int64_t{-1075});
 
   const VI64 mantissa = BitCast(di64, adj_v) & Set(di64, (1LL << 52) - 1);
-  // Include implicit 1-bit if is_small[i] is 0. NOTE: the shift count may
-  // exceed 63; we rely on x86 returning zero in that case.
-  const VI64 int53 = mantissa | IfThenZeroElse(RebindMask(di64, is_small),
-                                               Set(di64, 1LL << 52));
+  // Include implicit 1-bit before shifting, then subtract the 2^52 offset added
+  // for `is_small` lanes (which carries `adj_v` to `+/-2^53` when
+  // `|v| == 2^52 - 0.5`). NOTE: the shift count may exceed 63; we rely on x86
+  // returning zero in that case.
+  const VI64 implicit_bit = Set(di64, 1LL << 52);
+  const VI64 int53 = mantissa | implicit_bit;
+  const VI64 abs_res = (int53 << shift_int) -
+                       IfThenElseZero(RebindMask(di64, is_small), implicit_bit);
 
   const VI64 sign_mask = BroadcastSignBit(BitCast(di64, v));
   // If the input was negative, negate the integer (two's complement).
-  return ((int53 << shift_int) ^ sign_mask) - sign_mask;
+  return (abs_res ^ sign_mask) - sign_mask;
 }
 #endif  // !HWY_ARCH_X86_64 || HWY_TARGET <= HWY_AVX2
 
@@ -14471,12 +14477,12 @@ static HWY_INLINE VFromD<DI64> SSE2NearestI64InRange(
 
 #if HWY_ARCH_X86_64
 template <class DI, HWY_IF_V_SIZE_D(DI, 8), HWY_IF_I64_D(DI)>
-static HWY_INLINE VFromD<DI> NearestIntInRange(DI /*di*/, Vec64<double> v) {
+HWY_API VFromD<DI> NearestIntInRange(DI /*di*/, Vec64<double> v) {
   return VFromD<DI>{
       _mm_cvtsi64_si128(detail::SSE2ConvFirstF64LaneToNearestI64(v))};
 }
 template <class DI, HWY_IF_V_SIZE_D(DI, 16), HWY_IF_I64_D(DI)>
-static HWY_INLINE VFromD<DI> NearestIntInRange(DI /*di*/, Vec128<double> v) {
+HWY_API VFromD<DI> NearestIntInRange(DI /*di*/, Vec128<double> v) {
   const __m128i i0 =
       _mm_cvtsi64_si128(detail::SSE2ConvFirstF64LaneToNearestI64(v));
   const Full64<double> dd2;
@@ -14489,14 +14495,14 @@ static HWY_INLINE VFromD<DI> NearestIntInRange(DI /*di*/, Vec128<double> v) {
 #if !HWY_ARCH_X86_64 || HWY_TARGET <= HWY_AVX2
 template <class DI, HWY_IF_V_SIZE_GT_D(DI, (HWY_ARCH_X86_64 ? 16 : 0)),
           HWY_IF_I64_D(DI)>
-static HWY_INLINE VFromD<DI> NearestIntInRange(DI di,
-                                               VFromD<RebindToFloat<DI>> v) {
+HWY_API VFromD<DI> NearestIntInRange(DI di, VFromD<RebindToFloat<DI>> v) {
   return detail::SSE2NearestI64InRange(di, v);
 }
 #endif  //  !HWY_ARCH_X86_64 || HWY_TARGET <= HWY_AVX2
 
 #endif  // HWY_TARGET <= HWY_AVX3
 
+// If these are in namespace detail, the x86_256/512 templates are not found.
 template <class DI, HWY_IF_V_SIZE_LE_D(DI, 8), HWY_IF_I32_D(DI)>
 static HWY_INLINE VFromD<DI> DemoteToNearestIntInRange(
     DI, VFromD<Rebind<double, DI>> v) {
